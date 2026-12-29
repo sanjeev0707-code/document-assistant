@@ -7,6 +7,7 @@ Chalane ka tarika (CMD mein):
   3. python -m streamlit run pdf_chat_app.py
 """
 
+import hmac
 import html
 import json
 import os
@@ -236,6 +237,16 @@ st.markdown(
         background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.35);
         color: #fff; border-radius: 8px; padding: 3px 9px; font-size: 0.78rem; font-weight: 600;
       }
+      [data-testid="stForm"] {
+        background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+        padding: 26px 26px 22px; max-width: 420px; margin: 40px auto 0;
+        box-shadow: 0 10px 30px rgba(11,31,68,0.07);
+      }
+      [data-testid="stForm"] p, [data-testid="stForm"] label { color: var(--ink) !important; }
+      [data-testid="stFormSubmitButton"] button {
+        background: var(--indigo) !important; border: none !important; border-radius: 10px;
+      }
+      [data-testid="stFormSubmitButton"] button p { color: #fff !important; font-weight: 600; }
       .pending {
         color: #0b1f44; background: #dbe6fb; border-radius: 10px; padding: 9px 12px;
         font-size: 0.78rem; font-weight: 600; line-height: 1.45; margin: 0 0 12px;
@@ -341,8 +352,27 @@ def load_files(files):
     return docs, problems
 
 
+def get_setting(name):
+    """Setting ko environment ya deploy ke Secrets se padhta hai."""
+    value = os.environ.get(name)
+    if value:
+        return value
+    try:
+        return str(st.secrets[name])
+    except Exception:
+        return ""
+
+
+# Password set ho to app "client mode" mein chalta hai:
+# login zaroori, aur har user ki baatcheet alag (file mein save nahi hoti).
+APP_PASSWORD = get_setting("APP_PASSWORD")
+PRIVATE_MODE = bool(APP_PASSWORD)
+
+
 def load_history():
     """Pichhli baatcheet file se wapas laata hai."""
+    if PRIVATE_MODE:
+        return []
     try:
         with open(HISTORY_FILE, encoding="utf-8") as handle:
             data = json.load(handle)
@@ -360,6 +390,8 @@ def load_history():
 
 def save_history(messages):
     """Baatcheet ko file mein save karta hai."""
+    if PRIVATE_MODE:
+        return
     try:
         with open(HISTORY_FILE, "w", encoding="utf-8") as handle:
             json.dump(messages, handle, ensure_ascii=False, indent=2)
@@ -438,6 +470,38 @@ if "pending" not in st.session_state:
     st.session_state.pending = None
 if "uploader_id" not in st.session_state:
     st.session_state.uploader_id = 0
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+
+# ---------- Login (sirf tab jab APP_PASSWORD set ho) ----------
+if PRIVATE_MODE and not st.session_state.logged_in:
+    st.markdown(
+        f"""
+        <div class="topbar">
+          <div class="brand">
+            <div class="logo">{html.escape(APP_NAME[:1])}</div>
+            <div>
+              <div class="brand-name">{html.escape(APP_NAME)}</div>
+              <div class="brand-tag">{html.escape(APP_TAGLINE)}</div>
+            </div>
+          </div>
+          <span class="status"><span class="dot"></span>Locked</span>
+        </div>
+        <style>[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {{ display: none; }}</style>
+        """,
+        unsafe_allow_html=True,
+    )
+    with st.form("login"):
+        st.markdown("**Sign in**")
+        entered = st.text_input("Password", type="password", placeholder="Enter the access password")
+        submitted = st.form_submit_button("Continue", use_container_width=True)
+    if submitted:
+        if hmac.compare_digest(entered.encode(), APP_PASSWORD.encode()):
+            st.session_state.logged_in = True
+            st.rerun()
+        else:
+            st.error("Incorrect password. Please try again.")
+    st.stop()
 
 # ---------- Sidebar ----------
 with st.sidebar:
@@ -478,12 +542,17 @@ with st.sidebar:
     if st.session_state.messages:
         count = len(st.session_state.messages) // 2
         st.markdown(
-            f'<div class="types">Memory: {count} saved question{"s" if count != 1 else ""}</div>',
+            f'<div class="types">Memory: {count} question{"s" if count != 1 else ""} in this chat</div>',
             unsafe_allow_html=True,
         )
         if st.button("Clear chat history", use_container_width=True):
             st.session_state.messages = []
             save_history([])
+            st.rerun()
+
+    if PRIVATE_MODE:
+        if st.button("Sign out", use_container_width=True):
+            st.session_state.clear()
             st.rerun()
 
     st.markdown(
