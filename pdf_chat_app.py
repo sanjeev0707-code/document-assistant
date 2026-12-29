@@ -230,6 +230,16 @@ st.markdown(
       [data-testid="stSidebar"] .stButton > button:hover p { color: var(--indigo); }
       .types { color: #9db8ee; font-size: 0.74rem; margin: -6px 0 12px; }
       .doc-card + .types, [data-testid="stSidebar"] .types:not(:first-of-type) { margin-top: 6px; }
+      .utext { color: #fff; font-size: 0.95rem; line-height: 1.6; }
+      .attach { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+      .file-chip {
+        background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.35);
+        color: #fff; border-radius: 8px; padding: 3px 9px; font-size: 0.78rem; font-weight: 600;
+      }
+      .pending {
+        color: #0b1f44; background: #dbe6fb; border-radius: 10px; padding: 9px 12px;
+        font-size: 0.78rem; font-weight: 600; line-height: 1.45; margin: 0 0 12px;
+      }
       .note { color: #9db8ee; font-size: 0.76rem; line-height: 1.5; margin-top: 18px; opacity: 0.85; }
     </style>
     """,
@@ -313,16 +323,37 @@ def build_context(docs):
     return "\n\n".join(sections)
 
 
+def load_files(files):
+    """Upload ki hui files padhta hai. Wapas deta hai: (padhi gayi files, dikkat wali files)."""
+    docs, problems = {}, []
+    for file in files:
+        try:
+            text, meta = read_file(file)
+        except Exception as err:
+            problems.append(f"{file.name}: could not be read ({err})")
+            continue
+        if not has_real_text(text):
+            problems.append(
+                f"{file.name}: no text found (it may be a scanned or empty file)"
+            )
+            continue
+        docs[file.name] = {"text": text, "meta": meta}
+    return docs, problems
+
+
 def load_history():
     """Pichhli baatcheet file se wapas laata hai."""
     try:
         with open(HISTORY_FILE, encoding="utf-8") as handle:
             data = json.load(handle)
-        return [
-            {"role": m["role"], "content": m["content"]}
-            for m in data
-            if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
-        ]
+        messages = []
+        for m in data:
+            if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
+                entry = {"role": m["role"], "content": m["content"]}
+                if isinstance(m.get("files"), list):
+                    entry["files"] = [str(name) for name in m["files"]]
+                messages.append(entry)
+        return messages
     except (OSError, ValueError, TypeError, AttributeError):
         return []
 
@@ -377,12 +408,19 @@ def ask_gemini(client, context, history, question):
     raise last_error
 
 
-def show_message(role, content):
+def show_message(role, content, files=None):
     with st.chat_message(role):
         if role == "user":
             safe = html.escape(content).replace("\n", "<br>")
+            chips = ""
+            if files:
+                chips = '<div class="attach">' + "".join(
+                    f'<span class="file-chip">📎 {html.escape(name)}</span>'
+                    for name in files
+                ) + "</div>"
             st.markdown(
-                f'<span class="role-user"></span>{safe}', unsafe_allow_html=True
+                f'<span class="role-user"></span>{chips}<div class="utext">{safe}</div>',
+                unsafe_allow_html=True,
             )
         else:
             st.markdown('<div class="who">Assistant</div>', unsafe_allow_html=True)
@@ -394,8 +432,6 @@ if "messages" not in st.session_state:
     st.session_state.messages = load_history()
 if "docs" not in st.session_state:
     st.session_state.docs = {}
-if "signature" not in st.session_state:
-    st.session_state.signature = None
 if "problems" not in st.session_state:
     st.session_state.problems = []
 if "pending" not in st.session_state:
@@ -418,48 +454,18 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    # Files badli hon tabhi dobara padho
-    signature = sorted((f.name, f.size) for f in uploaded)
-    if signature != st.session_state.signature:
-        docs, problems = {}, []
-        for file in uploaded:
-            try:
-                text, meta = read_file(file)
-            except Exception as err:
-                problems.append(f"{file.name}: could not be read ({err})")
-                continue
-            if not has_real_text(text):
-                problems.append(
-                    f"{file.name}: no text found (it may be a scanned or empty file)"
-                )
-                continue
-            docs[file.name] = {"text": text, "meta": meta}
-        st.session_state.docs = docs
-        st.session_state.problems = problems
-        st.session_state.signature = signature
-
-    for problem in st.session_state.problems:
-        st.error(problem)
-
-    for name, doc in st.session_state.docs.items():
+    # Files tab tak box mein rehti hain jab tak sawaal bhej na diya jaaye (Enter).
+    # Enter dabate hi woh padhi jaati hain aur box khaali ho jaata hai.
+    if uploaded:
+        count = len(uploaded)
         st.markdown(
-            f"""
-            <div class="doc-card">
-              <div class="doc-name">{html.escape(name)}</div>
-              <div class="doc-meta">{html.escape(doc['meta'])} · Ready</div>
-            </div>
-            """,
+            f'<div class="pending">{count} file{"s" if count != 1 else ""} attached. '
+            "Add more if you like, then type your question and press Enter.</div>",
             unsafe_allow_html=True,
         )
 
-    if uploaded:
-        # Ek click mein saari purani files hatao aur nayi upload shuru karo
-        if st.button("Remove all files", use_container_width=True):
-            st.session_state.uploader_id += 1
-            st.session_state.docs = {}
-            st.session_state.problems = []
-            st.session_state.signature = None
-            st.rerun()
+    for problem in st.session_state.problems:
+        st.error(problem)
 
     if st.session_state.docs:
         total = sum(len(d["text"]) for d in st.session_state.docs.values())
@@ -489,7 +495,13 @@ with st.sidebar:
 doc_names = list(st.session_state.docs)
 
 # ---------- Top bar ----------
-if len(doc_names) == 1:
+if uploaded:
+    count = len(uploaded)
+    status = (
+        f'<span class="status"><span class="dot on"></span>'
+        f"{count} file{'s' if count != 1 else ''} attached</span>"
+    )
+elif len(doc_names) == 1:
     label = html.escape(doc_names[0])
     status = f'<span class="status"><span class="dot on"></span>{label}</span>'
 elif doc_names:
@@ -532,7 +544,7 @@ if not os.environ.get("GEMINI_API_KEY"):
     st.stop()
 
 # ---------- Empty state ----------
-if not doc_names:
+if not doc_names and not uploaded:
     st.markdown(
         """
         <div class="empty">
@@ -557,12 +569,24 @@ typed = st.chat_input("Ask a question about your documents...")
 question = typed or st.session_state.pending
 st.session_state.pending = None
 
-if len(doc_names) == 1:
-    intro = f"I've read **{doc_names[0]}**."
+if uploaded:
+    listed = ", ".join(f"**{file.name}**" for file in uploaded)
+    show_message(
+        "assistant",
+        f"Attached: {listed}. Type your question and press Enter, in Hindi or English.",
+    )
+elif len(doc_names) == 1:
+    show_message(
+        "assistant",
+        f"I'm using **{doc_names[0]}**. Ask me anything about it, in Hindi or English.",
+    )
 else:
     listed = ", ".join(f"**{name}**" for name in doc_names)
-    intro = f"I've read {len(doc_names)} files: {listed}."
-show_message("assistant", intro + " Ask me anything about them, in Hindi or English.")
+    show_message(
+        "assistant",
+        f"I'm using {len(doc_names)} files: {listed}. Ask me anything about them, "
+        "in Hindi or English.",
+    )
 
 if not st.session_state.messages and not question:
     st.markdown('<div class="hint">Try one of these</div>', unsafe_allow_html=True)
@@ -573,32 +597,55 @@ if not st.session_state.messages and not question:
             st.rerun()
 
 for message in st.session_state.messages:
-    show_message(message["role"], message["content"])
+    show_message(message["role"], message["content"], message.get("files"))
 
 if question:
-    show_message("user", question)
+    # Enter dabaya gaya: box ki files ab padho. Nayi files purani ki jagah le leti hain.
+    sent_files = False
+    sent_names = []
+    if uploaded:
+        new_docs, problems = load_files(uploaded)
+        st.session_state.problems = problems
+        if new_docs:
+            st.session_state.docs = new_docs
+            sent_names = list(new_docs)
+        st.session_state.uploader_id += 1  # agle refresh par box khaali
+        sent_files = True
+
+    show_message("user", question, sent_names)
 
     answer = None
     with st.chat_message("assistant"):
         st.markdown('<div class="who">Assistant</div>', unsafe_allow_html=True)
-        with st.spinner("Reading your documents..."):
-            try:
-                client = genai.Client()
-                answer = ask_gemini(
-                    client,
-                    build_context(st.session_state.docs),
-                    st.session_state.messages,
-                    question,
-                )
-            except Exception as err:
-                st.error(
-                    "The answer could not be generated right now. Please try "
-                    f"again in a moment.\n\nDetails: {err}"
-                )
-        if answer:
-            st.markdown(answer)
+        if not st.session_state.docs:
+            st.error(
+                "None of the attached files could be read. Please upload a PDF, "
+                "Word or Excel file that contains text."
+            )
+        else:
+            with st.spinner("Reading your documents..."):
+                try:
+                    client = genai.Client()
+                    answer = ask_gemini(
+                        client,
+                        build_context(st.session_state.docs),
+                        st.session_state.messages,
+                        question,
+                    )
+                except Exception as err:
+                    st.error(
+                        "The answer could not be generated right now. Please try "
+                        f"again in a moment.\n\nDetails: {err}"
+                    )
+            if answer:
+                st.markdown(answer)
 
     if answer:
-        st.session_state.messages.append({"role": "user", "content": question})
+        user_entry = {"role": "user", "content": question}
+        if sent_names:
+            user_entry["files"] = sent_names
+        st.session_state.messages.append(user_entry)
         st.session_state.messages.append({"role": "assistant", "content": answer})
         save_history(st.session_state.messages)
+        if sent_files:
+            st.rerun()  # upload box khaali karke screen taaza karo
