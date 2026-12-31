@@ -368,10 +368,18 @@ def get_setting(name):
 APP_PASSWORD = get_setting("APP_PASSWORD")
 PRIVATE_MODE = bool(APP_PASSWORD)
 
+# Public demo: bina password ke internet par chalane ke liye.
+# Tab har visitor ki baatcheet sirf uske apne browser session mein rehti hai (file mein save nahi hoti),
+# aur ek session mein sawaalon ki seema hoti hai taaki free Gemini limit jaldi khatm na ho.
+ON_CLOUD = os.path.abspath(__file__).startswith("/mount/src")  # Streamlit Community Cloud
+PUBLIC_DEMO = get_setting("PUBLIC_DEMO").strip().lower() == "yes" or (ON_CLOUD and not PRIVATE_MODE)
+MAX_DEMO_QUESTIONS = 15
+SHARED_FILE_MEMORY = not PRIVATE_MODE and not PUBLIC_DEMO  # sirf apne computer par
+
 
 def load_history():
     """Pichhli baatcheet file se wapas laata hai."""
-    if PRIVATE_MODE:
+    if not SHARED_FILE_MEMORY:
         return []
     try:
         with open(HISTORY_FILE, encoding="utf-8") as handle:
@@ -390,7 +398,7 @@ def load_history():
 
 def save_history(messages):
     """Baatcheet ko file mein save karta hai."""
-    if PRIVATE_MODE:
+    if not SHARED_FILE_MEMORY:
         return
     try:
         with open(HISTORY_FILE, "w", encoding="utf-8") as handle:
@@ -556,7 +564,9 @@ with st.sidebar:
             st.rerun()
 
     st.markdown(
-        '<div class="note">File text is sent to Google Gemini to generate '
+        '<div class="note">'
+        + ("Public demo. " if PUBLIC_DEMO else "")
+        + "File text is sent to Google Gemini to generate "
         "answers. Avoid uploading confidential files.</div>",
         unsafe_allow_html=True,
     )
@@ -667,6 +677,15 @@ if not st.session_state.messages and not question:
 
 for message in st.session_state.messages:
     show_message(message["role"], message["content"], message.get("files"))
+
+if question and PUBLIC_DEMO:
+    asked = sum(1 for m in st.session_state.messages if m["role"] == "user")
+    if asked >= MAX_DEMO_QUESTIONS:
+        st.info(
+            f"This is a public demo, limited to {MAX_DEMO_QUESTIONS} questions per visit. "
+            "Please contact us for a full version."
+        )
+        question = None
 
 if question:
     # Enter dabaya gaya: box ki files ab padho. Nayi files purani ki jagah le leti hain.
